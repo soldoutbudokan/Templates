@@ -44,7 +44,7 @@ function HomeContent() {
   const selectedResult = results.find(result => result.id === selected);
   const selectedTableResult = tableResults.find(result => result.id === selectedTable);
 
-  return <main className={`training-app ${active ? 'session-active' : ''}`}>
+  return <main className={`training-app ${active ? 'session-active' : ''} ${active && tab === 'play' ? 'quick-immersive' : ''}`}>
     <div className="app-shell">
       <header className="app-header"><a className="wordmark" href="#main-content" aria-label="Card Counting Trainer"><span aria-hidden>♠</span><div>Counting<span className="wordmark-detail">HI-LO TRAINER</span></div></a><button className="sync-shortcut" disabled={active} onClick={() => setTab('progress')} aria-label="Open device sync"><GameIcon name={linked && status === 'synced' ? 'check' : 'cloud'} /><span>Sync<span className="sync-long"> devices</span></span></button></header>
       <nav className="main-tabs" aria-label="Training sections">{([['play', 'Quick play'], ['train', 'Train'], ['table', 'Full test'], ['strategy', 'Perfect strategy'], ['practice', 'Practice drills'], ['progress', 'Progress'], ['learn', 'Learn']] as const).map(([key, label]) => <button key={key} className={tab === key ? 'active' : ''} aria-current={tab === key ? 'page' : undefined} disabled={active && key !== tab} onClick={() => setTab(key)}>{label}</button>)}</nav>

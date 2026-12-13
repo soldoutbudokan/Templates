@@ -8,10 +8,14 @@ import PlayingCard from './PlayingCard';
 import GameIcon from './GameIcon';
 import { useProgress } from './ProgressProvider';
 import { progressDateKey } from '@/lib/progressSync';
-import { explainStrategyCase, STRATEGY_PROFILE } from '@/lib/strategyPractice';
+import { describeSituation, explainStrategyCase, STRATEGY_PROFILE } from '@/lib/strategyPractice';
+import { DEFAULT_FEEDBACK, FEEDBACK_KEY, playCue, setFeedbackPrefs, unlockAudio } from '@/lib/feedback';
+import { usePersistedState } from '@/lib/usePersistedState';
+import InstallHint from './InstallHint';
 import {
-  createQuickQuestions, createQuickResult,
-  QUICK_DURATION_MS, quickHistoryStats, quickRunCreditsDay, recordQuickAnswer,
+  createQuickQuestions, createQuickResult, lastQuickMode, quickLaunchMode, quickMisses,
+  QUICK_ACTION_SLOTS, QUICK_CORRECT_BEAT_MS, QUICK_DURATION_MS, QUICK_MIN_ANSWER_MS, QUICK_MISS_BEAT_MS,
+  quickHistoryStats, quickRunCreditsDay, recordQuickAnswer,
   summarizeQuickAnswers, QuickAnswer, QuickHistory, QuickMode, QuickQuestion, QuickSessionResult,
 } from '@/lib/quickPlay';
 
@@ -54,8 +58,11 @@ export default function QuickPlay({ onActiveChange, onOpenTraining }: Props) {
   const startedAt = useRef('');
   const elapsed = useRef(0);
   const clockStarted = useRef<number | null>(null);
-  const feedbackWait = useRef(650);
+  const feedbackWait = useRef(QUICK_CORRECT_BEAT_MS);
   const feedbackDeadline = useRef<number | null>(null);
+  const shownAt = useRef(0);
+  const launched = useRef(false);
+  const [feedback, setFeedback] = usePersistedState(FEEDBACK_KEY, DEFAULT_FEEDBACK);
   const feedbackHeld = useRef(false);
   const answered = useRef(false);
   const finished = useRef(false);
@@ -63,6 +70,7 @@ export default function QuickPlay({ onActiveChange, onOpenTraining }: Props) {
   const pauseHandler = useRef<() => void>(() => {});
 
   useEffect(() => { onActiveChange(['question', 'feedback', 'paused'].includes(phase)); }, [phase, onActiveChange]);
+  useEffect(() => { setFeedbackPrefs(feedback); }, [feedback]);
 
   function changePhase(next: Phase) { phaseRef.current = next; setPhase(next); }
   function activeElapsed() {
@@ -83,7 +91,9 @@ export default function QuickPlay({ onActiveChange, onOpenTraining }: Props) {
       elapsedMs: endReason === 'timer' ? QUICK_DURATION_MS : used, endReason,
       interrupted: interrupted.current, answers: answersRef.current });
     nextResult.localDate = progressDateKey(nextResult.endedAt, progress.timeZone);
-    setPersonalBest(summarizeQuickAnswers(nextResult.answers).xp > historyRef.current.bestXp);
+    const best = summarizeQuickAnswers(nextResult.answers).xp > historyRef.current.bestXp;
+    if (endReason === 'timer' || endReason === 'question-limit') playCue(best ? 'best' : 'finish');
+    setPersonalBest(best);
     saveQuick(nextResult); setResult(nextResult);
     feedbackDeadline.current = null; changePhase('done');
   }
@@ -95,10 +105,24 @@ export default function QuickPlay({ onActiveChange, onOpenTraining }: Props) {
     seedRef.current = seed; runModeRef.current = nextMode; startedAt.current = new Date().toISOString();
     questionsRef.current = nextQuestions; indexRef.current = 0; answersRef.current = [];
     elapsed.current = 0; clockStarted.current = null; answered.current = false; finished.current = false;
-    interrupted.current = false; feedbackDeadline.current = null; feedbackWait.current = 650; feedbackHeld.current = false;
+    interrupted.current = false; feedbackDeadline.current = null; feedbackWait.current = QUICK_CORRECT_BEAT_MS; feedbackHeld.current = false;
     setMode(nextMode); setQuestions(nextQuestions); setIndex(0); setAnswers([]); setResult(null); setPersonalBest(false);
     setRemaining(QUICK_DURATION_MS); setNumericGuess(''); setInputMessage(''); setHeld(false); changePhase('question');
+    shownAt.current = performance.now();
+    // The run fills the screen on a phone, so it starts from the top of the page.
+    window.scrollTo(0, 0);
+    unlockAudio(); playCue('deal');
   }
+
+  // The installed app opens on `?play=1` and deals the first hand without a tap.
+  useEffect(() => {
+    if (!loaded || launched.current) return;
+    launched.current = true;
+    const launchMode = quickLaunchMode(window.location.search, historyRef.current);
+    if (launchMode) start(launchMode); else setMode(lastQuickMode(historyRef.current));
+    // Runs once, when saved progress is first available.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded]);
 
   function nextQuestion() {
     if (phaseRef.current !== 'feedback') return;
@@ -108,10 +132,14 @@ export default function QuickPlay({ onActiveChange, onOpenTraining }: Props) {
     indexRef.current = next; answered.current = false; feedbackDeadline.current = null;
     feedbackHeld.current = false;
     setIndex(next); setNumericGuess(''); setInputMessage(''); setHeld(false); changePhase('question');
+    shownAt.current = performance.now();
+    playCue('deal');
   }
 
   function submit(value: number | Action, renderedIndex: number) {
     if (phaseRef.current !== 'question' || renderedIndex !== indexRef.current || answered.current || finished.current) return;
+    // The next hand appears where the last answer was tapped; a stray second tap must not answer it.
+    if (performance.now() - shownAt.current < QUICK_MIN_ANSWER_MS) return;
     const used = activeElapsed();
     if (used >= QUICK_DURATION_MS) { finish('timer'); return; }
     let next: QuickAnswer[];
@@ -119,9 +147,10 @@ export default function QuickPlay({ onActiveChange, onOpenTraining }: Props) {
     catch { setInputMessage('Choose one of the available answers, or enter a signed whole count.'); return; }
     answered.current = true;
     elapsed.current = used; clockStarted.current = null; setRemaining(QUICK_DURATION_MS - used);
-    const needsReview = !next[next.length - 1].correct;
-    answersRef.current = next; setAnswers(next); setInputMessage(''); setHeld(needsReview); feedbackHeld.current = needsReview;
-    feedbackWait.current = needsReview ? 1200 : 650;
+    const graded = next[next.length - 1];
+    playCue(graded.correct ? 'correct' : 'wrong', graded.combo);
+    answersRef.current = next; setAnswers(next); setInputMessage(''); setHeld(false); feedbackHeld.current = false;
+    feedbackWait.current = graded.correct ? QUICK_CORRECT_BEAT_MS : QUICK_MISS_BEAT_MS;
     feedbackDeadline.current = null; changePhase('feedback');
   }
 
@@ -206,6 +235,13 @@ export default function QuickPlay({ onActiveChange, onOpenTraining }: Props) {
   const weak = [...skillScores].filter(skill => skill.attempted > 0)
     .sort((a, b) => a.correct / a.attempted - b.correct / b.attempted)[0];
   const improvement: Destination = weak?.kind === 'counting' ? 'train' : weak?.kind === 'strategy' ? 'strategy' : 'table';
+  const misses = phase === 'done' ? quickMisses(questions, answers) : [];
+  const seconds = Math.ceil(remaining / 1000);
+  const showing = phase === 'feedback' && lastAnswer ? lastAnswer : null;
+  const toggles = <div className="quick-toggles" role="group" aria-label="Sound and touch feedback">
+    <button className="quick-toggle" aria-pressed={feedback.sound} onClick={() => { if (!feedback.sound) unlockAudio(); setFeedback(value => ({ ...value, sound: !value.sound })); }}>Sound <strong>{feedback.sound ? 'on' : 'off'}</strong></button>
+    <button className="quick-toggle haptics-toggle" aria-pressed={feedback.haptics} onClick={() => setFeedback(value => ({ ...value, haptics: !value.haptics }))}>Haptics <strong>{feedback.haptics ? 'on' : 'off'}</strong></button>
+  </div>;
 
   return <section className={`quick-play quick-phase-${phase}`} aria-label="Quick practice">
     {phase === 'idle' ? <>
@@ -229,7 +265,8 @@ export default function QuickPlay({ onActiveChange, onOpenTraining }: Props) {
       <div className="quick-lanes" role="group" aria-label="Practice lane">{LANES.map(lane => <button key={lane.mode}
         className={`quick-lane lane-${lane.mode} ${mode === lane.mode ? 'active' : ''}`} aria-pressed={mode === lane.mode} onClick={() => setMode(lane.mode)}>
         <span className="lane-emblem"><GameIcon name={lane.mode === 'counting' ? 'cards' : lane.mode === 'strategy' ? 'target' : 'spark'} /></span><div><strong>{lane.title}</strong><span>{lane.description}</span></div><span className="lane-check"><GameIcon name="check" /></span></button>)}</div>
-      <details className="quick-how"><summary>How the round works</summary><p className="quick-help">60 seconds of answering time. Feedback and pauses don’t use your clock. Correct first answers earn XP.</p>
+      <div className="quick-settings">{toggles}<InstallHint /></div>
+      <details className="quick-how"><summary>How the round works</summary><p className="quick-help">60 seconds of answering time. Feedback and pauses don’t use your clock. Correct first answers earn XP. A miss shows the right answer for a moment, then the next hand is dealt; every miss is listed with its explanation when the round ends.</p>
         {mode === 'mixed' && <p className="quick-help">Mixed alternates separate drills. Only Count cards change your running count. The full table combines every exposed card with playing decisions.</p>}</details>
       <div className="quick-training-links"><span>Go deeper</span><button className="text-button" onClick={() => onOpenTraining('train')}>Guided counting</button>
         <button className="text-button" onClick={() => onOpenTraining('table')}>Full table</button><button className="text-button" onClick={() => onOpenTraining('strategy')}>Strategy practice</button></div>
@@ -241,28 +278,42 @@ export default function QuickPlay({ onActiveChange, onOpenTraining }: Props) {
       <p>{score.correct} of {score.attempts} first answers correct · best combo {score.bestCombo}</p>
       <div className="quick-skill-scores">{skillScores.filter(skill => skill.attempted).map(skill => <div key={skill.kind}>
         <strong>{skill.correct}/{skill.attempted}</strong><span>{skill.kind === 'counting' ? 'Exact counts' : 'Correct strategy plays'}</span></div>)}</div>
+      {quickRunCreditsDay(result) ? <p className="quick-daily-note">Daily practice logged · {stats.streak}-day streak</p>
+        : <p className="quick-help">A full round with at least five answers counts toward your daily habit.</p>}
+      {misses.length > 0 && <div className="quick-misses"><h3>{misses.length === 1 ? '1 miss to review' : `${misses.length} misses to review`}</h3>
+        <ol>{misses.map(({ question: missed, answer }) => <li key={missed.id}>
+          {missed.kind === 'counting' ? <>
+            <div className="miss-cards">{missed.cards.map(card => <PlayingCard key={card.id} card={card} size="sm" />)}</div>
+            <div className="miss-copy"><strong>Count was {signed(missed.target)}</strong><span>You answered {signed(answer.value as number)}</span>
+              <p>{signed(missed.countBefore)} + ({signed(missed.target - missed.countBefore)}) = {signed(missed.target)}</p></div>
+          </> : <>
+            <div className="miss-cards"><PlayingCard card={missed.situation.dealer} size="sm" /><span className="miss-versus">vs</span>{missed.situation.player.map(card => <PlayingCard key={card.id} card={card} size="sm" />)}</div>
+            <div className="miss-copy"><strong>{formatAction(missed.target)}</strong><span>You chose {formatAction(answer.value as Action)} · {describeSituation(missed.situation)}</span>
+              <p>{explainStrategyCase(missed.situation)}</p></div>
+          </>}
+        </li>)}</ol></div>}
       <p className="coach-note">{score.attempts === 0 ? 'No answers yet. Take a fresh round when you have a minute.'
         : weak && weak.correct < weak.attempted ? weak.kind === 'counting'
           ? 'Next focus: count each pair carefully and carry your corrected total forward.'
           : 'Next focus: slow down on strategy. Use the hand category and dealer upcard.'
         : 'Your first answers were accurate. Try the full table to combine counting and decisions.'}</p>
-      {quickRunCreditsDay(result) ? <p className="quick-daily-note">Daily practice logged · {stats.streak}-day streak</p>
-        : <p className="quick-help">A full round with at least five answers counts toward your daily habit.</p>}
-      <div className="button-row"><button className="primary-button" onClick={() => start(runModeRef.current)}>Play again →</button>
-        <button className="quiet-button" onClick={() => changePhase('idle')}>Change lane</button></div>
       <button className="text-button" onClick={() => onOpenTraining(improvement)}>{improvement === 'train' ? 'Practice counting with a coach' : improvement === 'strategy' ? 'Review strategy' : 'Try a full table session'} →</button>
       <p className="fine-print">XP and streaks track practice, not mastery. This round gave feedback after each answer.</p>
-    </div> : <div className={`quick-session ${phase === 'feedback' && lastAnswer?.correct ? 'answer-success' : ''}`}>
-      <div className="section-top"><div><span className="eyebrow">{LANES.find(lane => lane.mode === runModeRef.current)?.title} · quick practice</span>
-        <h2><span className="quick-seconds">{Math.ceil(remaining / 1000)}</span><span className="meta"> seconds of answering time</span></h2></div>
-        <button className="quiet-button pause-button" disabled={phase === 'paused'} onClick={pause}><GameIcon name="pause" /><span>Pause</span></button></div>
-      <div className="quick-timer-track" role="progressbar" aria-label="Answering time remaining" aria-valuemin={0} aria-valuemax={60} aria-valuenow={Math.ceil(remaining / 1000)}>
+      <div className="button-row quick-again"><button className="primary-button" onClick={() => start(runModeRef.current)}>Play again →</button>
+        <button className="quiet-button" onClick={() => changePhase('idle')}>Change lane</button></div>
+    </div> : <div className={`quick-session ${showing?.correct ? 'answer-success' : ''} ${showing && !showing.correct ? 'answer-miss' : ''} ${seconds <= 10 ? 'clock-low' : ''}`}>
+      <div className="quick-hud">
+        <div className="quick-clock"><span className="eyebrow">{LANES.find(lane => lane.mode === runModeRef.current)?.title} · quick practice</span>
+          <h2 aria-label={`${seconds} seconds of answering time left`}><span className="quick-seconds">{seconds}</span><span className="meta"><span className="meta-unit">s</span><span className="meta-long"> seconds of answering time</span></span></h2></div>
+        <div className="quick-live-stats"><span><GameIcon name="spark" /><strong key={`xp-${answers.length}`}>{score.xp}</strong><small>XP</small></span><span className={lastAnswer?.combo ? 'quick-combo' : ''}><GameIcon name="flame" /><strong key={`combo-${answers.length}`}>{lastAnswer?.combo ?? 0}</strong><small>combo</small></span>
+          <span><GameIcon name="target" /><strong>{score.correct}<small>/{score.attempts}</small></strong><small>correct</small></span></div>
+        <button className="quiet-button pause-button" disabled={phase === 'paused'} onClick={pause} aria-label="Pause round"><GameIcon name="pause" /><span>Pause</span></button>
+      </div>
+      <div className="quick-timer-track" role="progressbar" aria-label="Answering time remaining" aria-valuemin={0} aria-valuemax={60} aria-valuenow={seconds}>
         <div className="quick-timer-fill" style={{ width: `${remaining / QUICK_DURATION_MS * 100}%` }} /></div>
-      <div className="quick-live-stats"><span><GameIcon name="spark" /><strong key={`xp-${answers.length}`}>{score.xp}</strong><small>XP</small></span><span className={lastAnswer?.combo ? 'quick-combo' : ''}><GameIcon name="flame" /><strong key={`combo-${answers.length}`}>{lastAnswer?.combo ?? 0}</strong><small>combo</small></span>
-        <span><GameIcon name="target" /><strong>{score.correct}<small>/{score.attempts}</small></strong><small>correct</small></span></div>
       {phase === 'paused' ? <div className="quick-pause"><span className="eyebrow">Cards covered · clock stopped</span><h2>Take your time.</h2>
         <p>Your place is held on this page. Resume when you’re ready.</p><button className="primary-button" onClick={() => { if (!document.hidden) changePhase(pausedPhase.current); }}>Resume round →</button>
-        <button className="quiet-button" onClick={() => finish('interrupted')}>End this round</button></div>
+        <button className="quiet-button" onClick={() => finish('interrupted')}>End this round</button>{toggles}</div>
         : question && <>
           <div className={`quick-question question-${question.kind}`} key={question.id}>
             {question.kind === 'counting' ? <><div className="quick-challenge-header"><span className="eyebrow">Count</span><h3>What’s the new running count?</h3>
@@ -272,12 +323,25 @@ export default function QuickPlay({ onActiveChange, onOpenTraining }: Props) {
                 <div className="quick-table"><div><span className="meta">Dealer shows</span><div className="quick-cards"><PlayingCard card={question.situation.dealer} size="lg" dealt /></div></div>
                   <div><span className="meta">Your hand</span><div className="quick-cards">{question.situation.player.map(card => <PlayingCard key={card.id} card={card} size="lg" dealt />)}</div></div></div>
                 <p className="quick-rule">6 decks · H17 · DAS · late surrender · dealer checked for blackjack</p>
-                {runModeRef.current === 'mixed' && <p className="quick-help">Separate strategy drill: keep your Count total in mind. These cards do not change it.</p>}</>}
+                {runModeRef.current === 'mixed' && <p className="quick-help">These cards don’t change your count.</p>}</>}
+          </div>
+          <div className={`quick-feedback ${showing ? showing.correct ? 'is-correct' : 'is-wrong' : 'is-idle'} ${held ? 'is-held' : ''}`} role="status">
+            {showing && <><div className="feedback-line"><span className="feedback-symbol" aria-hidden="true"><GameIcon name={showing.correct ? 'check' : 'target'} /></span>
+              <strong>{showing.correct ? `+${showing.xp} XP` : question.kind === 'counting' ? `Count is ${signed(question.target)}` : `Play is ${formatAction(question.target)}`}</strong>
+              <span className="feedback-detail">{showing.correct ? showing.combo >= 3 ? `combo ${showing.combo}` : ''
+                : question.kind === 'counting' ? `${signed(question.countBefore)} + (${signed(question.cards.reduce((sum, card) => sum + getCardValue(card), 0))})` : describeSituation(question.situation)}</span>
+              {!showing.correct && (held ? <button className="quiet-button" onClick={nextQuestion}>Next →</button>
+                : <button className="quiet-button" onClick={() => { feedbackHeld.current = true; setHeld(true); feedbackDeadline.current = null; }}>Hold</button>)}</div>
+              {held && <p>{question.kind === 'counting' ? `Carry ${signed(question.target)} forward.` : explainStrategyCase(question.situation)} Clock stopped.</p>}</>}
+            {phase === 'question' && question.kind === 'counting' && numericGuess && <div className="feedback-line typed-count"><strong>{numericGuess}</strong><span className="feedback-detail">Enter ↵ to answer</span></div>}
           </div>
           <div className={`quick-options ${question.kind === 'strategy' ? 'strategy-options' : 'count-options'}`}>
-            {question.choices.map(value => <button key={String(value)} className={`quick-option ${phase === 'feedback' && value === question.target ? 'is-correct' : ''} ${phase === 'feedback' && lastAnswer?.value === value && !lastAnswer.correct ? 'is-wrong' : ''}`}
-              disabled={phase !== 'question'} onClick={() => submit(value, question.index)}>
-              {typeof value === 'number' ? signed(value) : <>{formatAction(value)} <kbd className="quick-key">{SHORTCUTS[value]}</kbd></>}</button>)}
+            {question.kind === 'strategy' ? QUICK_ACTION_SLOTS.map(action => {
+              const legal = question.choices.includes(action);
+              return <button key={action} className={`quick-option slot-${action} ${!legal ? 'is-unavailable' : ''} ${phase === 'feedback' && action === question.target ? 'is-correct' : ''} ${phase === 'feedback' && lastAnswer?.value === action && !lastAnswer.correct ? 'is-wrong' : ''}`}
+                disabled={phase !== 'question' || !legal} onClick={() => submit(action, question.index)}>{formatAction(action)} <kbd className="quick-key">{SHORTCUTS[action]}</kbd></button>;
+            }) : question.choices.map(value => <button key={value} className={`quick-option ${phase === 'feedback' && value === question.target ? 'is-correct' : ''} ${phase === 'feedback' && lastAnswer?.value === value && !lastAnswer.correct ? 'is-wrong' : ''}`}
+              disabled={phase !== 'question'} onClick={() => submit(value, question.index)}>{signed(value)}</button>)}
           </div>
           <div className="quick-input-slot">{phase === 'question' && question.kind === 'counting' && <form className="quick-count-form" onSubmit={event => {
             event.preventDefault(); const value = parseCount(numericGuess); if (value !== null) submit(value, question.index);
@@ -285,14 +349,6 @@ export default function QuickPlay({ onActiveChange, onOpenTraining }: Props) {
             inputMode="text" autoComplete="off" maxLength={5} placeholder="±0" aria-label="Type a signed running count" />
             <button type="submit" className="quiet-button" disabled={parseCount(numericGuess) === null}>Enter ↵</button></form>}</div>
           {inputMessage && <p role="status">{inputMessage}</p>}
-          {phase === 'feedback' && lastAnswer && <div className={`quick-feedback ${lastAnswer.correct ? 'is-correct' : 'is-wrong'}`} role="status">
-            <div><span className="feedback-symbol" aria-hidden="true"><GameIcon name={lastAnswer.correct ? 'check' : 'target'} /></span><strong>{lastAnswer.correct ? `Nice · +${lastAnswer.xp} XP` : question.kind === 'counting' ? `Correct count: ${signed(question.target)}` : `Correct play: ${formatAction(question.target)}`}</strong>
-              <p>{question.kind === 'counting' ? `${signed(question.countBefore)} + (${signed(question.cards.reduce((sum, card) => sum + getCardValue(card), 0))}) = ${signed(question.target)}. Carry ${signed(question.target)} forward.`
-                : explainStrategyCase(question.situation)}</p></div>
-            <div className="button-row">{!held && <button className="quiet-button" onClick={() => { feedbackHeld.current = true; setHeld(true); feedbackDeadline.current = null; }}>Hold to review</button>}
-              <button className="quiet-button" onClick={nextQuestion}>{held ? 'Next question →' : 'Next →'}</button></div>
-            {held && <span className="fine-print">Clock stopped. Continue when you’re ready.</span>}
-          </div>}
         </>}
       {phase !== 'paused' && <div className="session-footer"><span>{phase === 'feedback' ? 'Clock paused for feedback' : 'Only your first answer scores'}</span><button className="text-button" onClick={() => finish('ended')}>End round</button></div>}
     </div>}

@@ -37,6 +37,13 @@ export interface QuickHistory {
   bestXp: number;
 }
 export const EMPTY_QUICK_HISTORY: QuickHistory = { version: 1, sessions: [], activityDays: [], streakCarry: 0, bestXp: 0 };
+/** Strategy answers keep one position each, so a legal play never moves between hands. */
+export const QUICK_ACTION_SLOTS: Action[] = ['hit', 'stand', 'double', 'split', 'surrender'];
+/** A right answer advances after a short beat; a miss shows its correction, then advances. */
+export const QUICK_CORRECT_BEAT_MS = 200;
+export const QUICK_MISS_BEAT_MS = 1000;
+/** A tap this soon after a new question is a stray second tap, not an answer. */
+export const QUICK_MIN_ANSWER_MS = 150;
 
 const MODES: QuickMode[] = ['counting', 'strategy', 'mixed'];
 const MAX_XP = MAX_QUICK_QUESTIONS * 20;
@@ -123,6 +130,30 @@ export function summarizeQuickAnswers(answers: QuickAnswer[]) {
     attempts: total.attempts + 1, correct: total.correct + Number(answer.correct),
     xp: total.xp + answer.xp, bestCombo: Math.max(total.bestCombo, answer.combo),
   }), { attempts: 0, correct: 0, xp: 0, bestCombo: 0 });
+}
+
+export interface QuickMiss { question: QuickQuestion; answer: QuickAnswer }
+
+/** Missed first answers, in the order given, for the review at the end of a run. */
+export function quickMisses(questions: QuickQuestion[], answers: QuickAnswer[]): QuickMiss[] {
+  return answers.filter(answer => !answer.correct && questions[answer.index]?.index === answer.index)
+    .map(answer => ({ question: questions[answer.index], answer }));
+}
+
+/** The lane of the most recently finished run. */
+export function lastQuickMode(history: QuickHistory): QuickMode {
+  let latest: QuickSessionResult | null = null;
+  for (const session of history.sessions) if (!latest || session.endedAt > latest.endedAt) latest = session;
+  return latest?.mode ?? 'mixed';
+}
+
+/** `?play=counting|strategy|mixed` starts that lane on launch; any other `play`
+ * value (the installed app uses `?play=1`) resumes the last lane played.
+ */
+export function quickLaunchMode(search: string, history: QuickHistory): QuickMode | null {
+  const value = new URLSearchParams(search).get('play');
+  if (value === null) return null;
+  return MODES.includes(value as QuickMode) ? value as QuickMode : lastQuickMode(history);
 }
 
 export function localDateKey(date: Date = new Date()): string {

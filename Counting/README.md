@@ -1,6 +1,6 @@
 # Card Counting Trainer
 
-A Next.js app for learning a steady Hi-Lo count and accurate blackjack basic strategy. Quick play makes short practice easy to start; guided sessions and full-table tests provide deeper, inspectable feedback.
+A Next.js app for learning a steady Hi-Lo count and accurate blackjack basic strategy. Quick play makes short practice easy to start; guided sessions and full-table tests provide deeper, inspectable feedback. It installs to a phone's home screen, opens on a run, and works offline.
 
 **Live:** [counting-trainer-sob.vercel.app](https://counting-trainer-sob.vercel.app/)
 
@@ -25,9 +25,28 @@ npm run build
 
 The opening screen offers one-tap **Count**, **Strategy**, or **Mixed** practice runs. Each run provides 60 seconds of answering time; coaching feedback and pauses do not consume that time. Mixed runs alternate cumulative pair counting and basic-strategy choices. Counting carries a running total across Count questions, with the corrected total supplied after each first answer. Strategy cards belong to a separate drill and do not enter that total; the full-table test integrates every visible card.
 
-Correct first answers earn 10 XP, plus a combo bonus that rises by 2 XP every three consecutive correct answers, capped at 10 bonus XP. Mistakes earn no XP and reset the combo. Incorrect answers hold the explanation until the next question is requested; correct answers advance after a short reward beat unless held for review. Runs finish on a results screen with separate skill accuracy, a personal best, and an optional rematch; they never restart automatically. Pausing or hiding the tab covers the cards and freezes the clock.
+Correct first answers earn 10 XP, plus a combo bonus that rises by 2 XP every three consecutive correct answers, capped at 10 bonus XP. Mistakes earn no XP and reset the combo. Runs finish on a results screen with separate skill accuracy, a personal best, and an optional rematch; they never restart automatically. Pausing or hiding the tab covers the cards and freezes the clock.
+
+The loop is built for pace:
+
+- A right answer flashes for 200 ms, then the next hand is dealt. A miss shows the right answer for one second, then moves on by itself. **Hold** during that second stops the clock and shows the explanation.
+- Every miss is listed on the results screen with its cards, your answer, and the explanation. **Play again** stays pinned to the bottom of that screen.
+- Strategy answers keep fixed positions: Hit, Stand, Double, Split, Surrender. A play the hand does not allow is dimmed in place, so a legal play never moves.
+- A tap within 150 ms of a new hand appearing is ignored, so a stray second tap cannot answer the next question.
+- On a phone a run takes the whole screen. The header and section tabs are hidden, the cards sit in the middle, and the answers sit at the bottom within thumb reach. Nothing scrolls. Pause is the way out. Desktop keeps the header, the typed-count field, and the keyboard shortcuts.
+- Sound and haptics mark each deal, right answer, and miss; the right-answer tone climbs a semitone per combo step. Sounds are synthesized in the browser, so there are no audio files. Toggle either one on the home screen or the pause screen; the choice is stored on the device. Haptics use the Vibration API on Android. iOS has no such API, so the app toggles a hidden native switch control, which gives the system tick on iOS 18 and later.
 
 Daily practice streaks use the profile’s fixed calendar timezone (America/Toronto by default), so phones and computers agree on the day. Existing earned dates are preserved during migration. A completed run needs at least five answers to earn daily credit; a run that reaches the 200-question cap also counts as complete. Early exits retain first-answer records but do not earn daily credit. Streaks and XP measure practice activity, not mastery; uninterrupted full tests remain separate. Progress is saved locally first and can sync to the same private profile across devices.
+
+## Install as an app
+
+The site is a progressive web app. On iOS, open it in Safari, tap **Share**, then **Add to Home Screen**. On Android or desktop Chrome, use **Install the app** on the home screen or the browser's install prompt.
+
+- The installed app opens at `/?play=1`, which starts a run at once in the last lane played. `/?play=counting`, `/?play=strategy`, and `/?play=mixed` start a named lane; Android shows these as long-press shortcuts. A plain visit to `/` waits on the home screen.
+- A service worker (`public/sw.js`) keeps a copy of the page and every build file it names, so the app opens and plays without a connection. Online, it loads the newest deploy first and falls back to the saved copy after 2.5 seconds on a slow connection. A new page replaces the saved one only after all of its files are stored.
+- Progress sync is never cached. Offline runs save locally and upload when the connection returns, as before.
+- The worker registers in production builds only, so `npm run dev` is never cached.
+- Icons live in `app/icon.svg`, `app/apple-icon.png`, and `public/icons/`. There are no push notifications.
 
 ## Private device sync
 
@@ -54,7 +73,7 @@ The free database plan can be archived after at least 30 days of inactivity; Ups
 ### What persists
 
 - Daily Quick Play streaks and personal bests, the latest 20 Quick Play runs, 24 guided counting sessions, and 24 full-table attempts.
-- New sessions save locally before upload. While the app is open, temporary connection failures leave changes queued for retry on reconnection, focus, or a later visit. This is not an offline-installable app; loading the site itself still needs a connection.
+- New sessions save locally before upload. While the app is open, temporary connection failures leave changes queued for retry on reconnection, focus, or a later visit. After one online visit the site itself loads offline too; see **Install as an app**.
 - Sync merges immutable session IDs rather than replacing one device's history with another. Redis compare-and-swap retries prevent two simultaneous uploads from losing each other's results. Repeated uploads do not duplicate sessions or streak credit.
 - Clearing guided or table history records a deletion cutoff and propagates it to linked devices, so an old offline copy cannot restore deleted sessions.
 - **Backup & restore** downloads a progress-only JSON file (no key) and merges a selected backup. Original pre-sync browser keys remain untouched during migration.
@@ -127,7 +146,7 @@ Free-practice streaks are separate from guided-session history. Layouts adapt to
 
 ## Visual design
 
-The interface uses a midnight-teal card-club theme, ivory SVG playing cards, a stitched table surface, and brief deal/reward motion. The same accessible deck appears in quick play, strategy, full-table play, and the original drills. Decorative cards are hidden from screen readers; face-down cards contain no face data. Reduced-motion preferences disable animation. On narrow screens, the full table gives the learner a wider seat, and quick play reserves space for its hand and controls.
+The interface uses a midnight-teal card-club theme, ivory SVG playing cards, a stitched table surface, and brief deal/reward motion. The same accessible deck appears in quick play, strategy, full-table play, and the original drills. Decorative cards are hidden from screen readers; face-down cards contain no face data. Reduced-motion preferences disable animation. On narrow screens, the full table gives the learner a wider seat, and a quick-play run fills the viewport with a one-line HUD, the hand, a fixed-height feedback strip, and the answers along the bottom edge. The layout respects the notch and home-indicator insets.
 
 ## Implementation
 
@@ -135,7 +154,9 @@ The interface uses a midnight-teal card-club theme, ivory SVG playing cards, a s
 - `lib/countPolicy.ts`: strict number parsing, half-deck estimation, and the shared true-count convention.
 - `lib/training.ts`: reproducible checkpoint plans, frozen targets, independent counting/conversion grades, replay counts, validated bounded history, and recommendations.
 - `components/TrainingSession.tsx`: coached/assessment lifecycle, pause behavior, first-attempt submission guard, replay and review.
-- `lib/quickPlay.ts` and `components/QuickPlay.tsx`: finite practice runs, first-answer combos, profile-calendar activity, and bounded history.
+- `lib/quickPlay.ts` and `components/QuickPlay.tsx`: finite practice runs, first-answer combos, feedback timing, launch links, the miss review, profile-calendar activity, and bounded history.
+- `lib/feedback.ts`: synthesized sound cues and haptic taps, with stored on/off preferences.
+- `app/manifest.ts`, `public/sw.js`, `components/RegisterServiceWorker.tsx`, and `components/InstallHint.tsx`: home-screen install and the offline copy of the app.
 - `lib/blackjack.ts`: immutable, seeded full-round engine and separate strategy/count records.
 - `lib/tableHistory.ts`: bounded table history rebuilt from learner inputs.
 - `components/FullTableTest.tsx`: table lifecycle, concealed test answers, interruption handling, and review.

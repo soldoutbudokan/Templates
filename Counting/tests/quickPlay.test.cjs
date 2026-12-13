@@ -4,7 +4,8 @@ const { getCardValue } = require('../lib/deck.ts');
 const { getCorrectAction } = require('../lib/basicStrategy.ts');
 const { QUICK_DURATION_MS, MAX_QUICK_QUESTIONS, EMPTY_QUICK_HISTORY, createQuickQuestions,
   gradeQuickAnswer, recordQuickAnswer, summarizeQuickAnswers, createQuickResult, localDateKey,
-  quickRunCreditsDay, addQuickResult, quickHistoryStats, readQuickHistory } = require('../lib/quickPlay.ts');
+  quickRunCreditsDay, addQuickResult, quickHistoryStats, readQuickHistory,
+  quickMisses, lastQuickMode, quickLaunchMode, QUICK_ACTION_SLOTS } = require('../lib/quickPlay.ts');
 
 function makeResult(seed = 1, day = '2026-09-26', count = 5, endReason = 'timer', extra = {}) {
   const questions = createQuickQuestions(seed, 'counting');
@@ -183,4 +184,41 @@ test('storage parser resets malformed/oversized records and rejects invalid timi
   cachedScore.sessions[0].answers[0].xp = 9999;
   cachedScore.sessions[0].answers[0].correct = false;
   assert.deepEqual(readQuickHistory(JSON.stringify(cachedScore)), { history, reset: false });
+});
+
+test('misses keep their question and first answer for the end-of-run review', () => {
+  const questions = createQuickQuestions(21, 'mixed', 6);
+  let answers = [];
+  for (const question of questions) {
+    const miss = question.index === 1 || question.index === 4;
+    const value = miss ? question.choices.find(choice => choice !== question.target) : question.target;
+    answers = recordQuickAnswer(questions, answers, question.index, value, 100 * (question.index + 1));
+  }
+  const misses = quickMisses(questions, answers);
+  assert.deepEqual(misses.map(miss => miss.question.index), [1, 4]);
+  assert.ok(misses.every(miss => miss.answer.value !== miss.question.target && miss.answer.xp === 0));
+  assert.deepEqual(quickMisses(questions, answers.filter(answer => answer.correct)), []);
+});
+
+test('every strategy choice has a fixed answer slot', () => {
+  for (const question of createQuickQuestions(5, 'strategy')) {
+    assert.ok(question.choices.every(choice => QUICK_ACTION_SLOTS.includes(choice)));
+  }
+});
+
+test('a launch link starts the named lane or resumes the last lane played', () => {
+  assert.equal(quickLaunchMode('', EMPTY_QUICK_HISTORY), null);
+  assert.equal(quickLaunchMode('?source=app', EMPTY_QUICK_HISTORY), null);
+  assert.equal(quickLaunchMode('?play=1', EMPTY_QUICK_HISTORY), 'mixed');
+  assert.equal(quickLaunchMode('?play=strategy', EMPTY_QUICK_HISTORY), 'strategy');
+  let history = addQuickResult(EMPTY_QUICK_HISTORY, makeResult(2, '2026-09-26'));
+  assert.equal(lastQuickMode(history), 'counting');
+  assert.equal(quickLaunchMode('?play=1', history), 'counting');
+  assert.equal(quickLaunchMode('?play=mixed', history), 'mixed');
+  const questions = createQuickQuestions(3, 'strategy');
+  const earlier = createQuickResult({ seed: 3, mode: 'strategy', startedAt: '2026-09-25T12:00:00.000Z',
+    endedAt: '2026-09-25T12:00:30.000Z', elapsedMs: 30_000, endReason: 'ended',
+    answers: recordQuickAnswer(questions, [], 0, questions[0].target, 100) });
+  history = addQuickResult(history, earlier);
+  assert.equal(lastQuickMode(history), 'counting');
 });
